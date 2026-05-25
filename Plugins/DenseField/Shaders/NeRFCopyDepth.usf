@@ -1,0 +1,18 @@
+// NeRFCopyDepth.usf
+// Full-screen pixel shader: copies the hardware depth-stencil texture to an
+// R32F render target so the NeRF compute shader can read it reliably.
+//
+// Metal limitation: compute shaders cannot read hardware depth-stencil textures
+// via texture<float, access::read>.  Fragment shaders can read them fine.
+// Running this pass before the NeRF dispatch sidesteps the restriction.
+
+#include "/Engine/Private/Common.ush"
+
+Texture2D SceneDepth;
+
+void MainPS(float4 SvPos : SV_Position, out float OutDepth : SV_Target0)
+{
+    int2 px = int2(SvPos.xy);
+    float2 uv = (float2(px) + 0.5) * View.BufferSizeAndInvSize.zw;
+    OutDepth = SceneDepth.SampleLevel(GlobalPointClampedSampler, uv, 0).r;
+}

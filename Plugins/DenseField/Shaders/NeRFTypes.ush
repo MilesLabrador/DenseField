@@ -1,0 +1,68 @@
+// NeRFTypes.ush — Shared HLSL types and constants.
+// Included by all NeRF shader files.  Mirrors N3TreeLoader.h and
+// VolumeRenderer.h in the CPU renderer.
+//
+// UE5 naming conventions:
+//   - Shader parameter structs use CBUFFER
+//   - GPU buffers use StructuredBuffer / RWStructuredBuffer
+
+#pragma once
+
+// ---------------------------------------------------------------------------
+// N3Tree GPU-side descriptor (uploaded once, read-only during rendering)
+// ---------------------------------------------------------------------------
+// All per-node data is in tree.data[]; indexing:
+//   sigma  = data[(node_idx * N3 + cell) * data_dim + (data_dim - 1)]
+//   SH_R_k = data[(node_idx * N3 + cell) * data_dim + k]
+//   SH_G_k = data[(node_idx * N3 + cell) * data_dim + basis_dim + k]
+//   SH_B_k = data[(node_idx * N3 + cell) * data_dim + basis_dim*2 + k]
+
+#define NERF_BASIS_DIM_MAX  25
+#define NERF_DATA_DIM_MAX   76    // 25*3 + 1
+
+// These cbuffers are declared here so the HLSL compiler sees them directly.
+// UB_CB_DEFINITION_START/END are defined in Platform.ush (included via Common.ush)
+// and expand to standard HLSL: cbuffer Name { ... }
+// UE5 binds C++ data at runtime by matching the cbuffer name to the registered
+// IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT binding name.
+
+UB_CB_DEFINITION_START(NeRFTreeConstants)
+    float3  TreeOffset;
+    float   _pad0;
+    float3  TreeScale;
+    float   _pad1;
+    int     N;
+    int     N3;
+    int     DataDim;
+    int     BasisDim;
+    int     BasisFormat;
+    int3    _pad2;
+UB_CB_DEFINITION_END(NeRFTreeConstants)
+
+UB_CB_DEFINITION_START(NeRFCameraConstants)
+    float    CamFx;
+    float    CamFy;
+    int      CamWidth;
+    int      CamHeight;
+    float4x3 CamTransform;   // C2W row-major: rows = [right, up, back, origin]
+UB_CB_DEFINITION_END(NeRFCameraConstants)
+
+UB_CB_DEFINITION_START(NeRFRenderOptions)
+    float   StepSize;
+    float   SigmaThresh;
+    float   StopThresh;
+    float   Background;
+    float4  RenderBboxMin;
+    float4  RenderBboxMax;
+    int     BasisMin;
+    int     BasisMax;
+    float   CmPerNeRFUnit;   // UE5 cm per 1 NeRF world unit
+    float   _pad3;
+UB_CB_DEFINITION_END(NeRFRenderOptions)
+
+// ---------------------------------------------------------------------------
+// GPU buffers (bound at dispatch time from UE5 side)
+// ---------------------------------------------------------------------------
+// StructuredBuffer<int>   TreeChild;   // [capacity * N^3]
+// StructuredBuffer<float> TreeData;    // [capacity * N^3 * DataDim]
+// RWTexture2D<float4>     OutTexture;  // rendered image

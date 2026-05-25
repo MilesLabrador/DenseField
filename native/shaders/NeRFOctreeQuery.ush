@@ -1,0 +1,88 @@
+// NeRFOctreeQuery.ush — GPU octree traversal.
+// Mirrors OctreeQuery.h exactly.  Included by NeRFVolumeRender.usf.
+//
+// Returns the flat index into TreeData[] for the matched leaf (sub_ptr), and
+// writes cube_sz (effective voxel edge length in normalised space).
+// xyz_inout is modified: on return it holds the fractional position *inside*
+// the matched voxel cell.
+
+#pragma once
+
+int QueryOctree(StructuredBuffer<int> child,
+                inout float3 xyz,
+                int N, int N3,
+                out float cube_sz)
+{
+    const float fN = (float)N;
+
+    // Clamp to [0, 1)
+    xyz = clamp(xyz, 0.0, 1.0 - 1e-6);
+
+    int   ptr     = 0;
+    float sz      = fN;
+    cube_sz       = sz;
+
+    [loop]
+    while (true)
+    {
+        // Compute child index in [0, N^3)
+        float index = 0.0;
+        [unroll(3)]
+        for (int i = 0; i < 3; ++i)
+        {
+            float comp = (i == 0) ? xyz.x : (i == 1) ? xyz.y : xyz.z;
+            comp      *= fN;
+            float idx  = floor(comp);
+            comp      -= idx;
+            if (i == 0) xyz.x = comp;
+            else if (i == 1) xyz.y = comp;
+            else xyz.z = comp;
+            index = index * fN + idx;
+        }
+
+        int sub_ptr = ptr + (int)index;
+        int skip    = child[sub_ptr];
+
+        if (skip == 0)
+        {
+            cube_sz = sz;
+            return sub_ptr;     // caller: data index = sub_ptr * DataDim
+        }
+
+        sz  *= fN;
+        ptr += skip * N3;
+    }
+    // unreachable
+    cube_sz = sz;
+    return ptr;
+}
+
+// DDA: distance from pos to exit a unit [0,1)^3 box along invdir
+float DDAUnit(float3 pos, float3 invdir)
+{
+    float tmax = 1e4;
+    [unroll(3)]
+    for (int i = 0; i < 3; ++i)
+    {
+        float p = (i == 0) ? pos.x : (i == 1) ? pos.y : pos.z;
+        float d = (i == 0) ? invdir.x : (i == 1) ? invdir.y : invdir.z;
+        float t1 = -p * d;
+        float t2 = t1 + d;
+        tmax = min(tmax, max(t1, t2));
+    }
+    return tmax;
+}
+
+// DDA: world-space AABB intersection  →  tmin, tmax
+void DDAWorld(float3 cen, float3 invdir,
+              float3 bbox_min, float3 bbox_max,
+              out float tmin, out float tmax)
+{
+    tmin = 0.0;  tmax = 1e4;
+    float3 t1 = (bbox_min + 1e-6 - cen) * invdir;
+    float3 t2 = (bbox_max - 1e-6 - cen) * invdir;
+    float3 lo = min(t1, t2);
+    float3 hi = max(t1, t2);
+    tmin = max(tmin, max(lo.x, max(lo.y, lo.z)));
+    tmax = min(tmax, min(hi.x, min(hi.y, hi.z)));
+}

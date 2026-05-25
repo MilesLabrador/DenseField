@@ -1,0 +1,25 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "0.1.0",
+    "FriendlyName": "NeRF Volume Renderer",
+    "Description": "PlenOctree NeRF volume rendering via compute shaders. Supports DirectX 12, Vulkan, and Metal (via UE5's cross-platform shader pipeline).",
+    "Category": "Rendering",
+    "CreatedBy": "Miles Labrador",
+    "CreatedByURL": "https://github.com/MilesLabrador",
+    "DocsURL": "https://github.com/MilesLabrador/DenseField",
+    "MarketplaceURL": "",
+    "SupportURL": "",
+    "CanContainContent": true,
+    "IsBetaVersion": true,
+    "IsExperimentalVersion": false,
+    "Installed": false,
+    "Modules": [
+        {
+            "Name": "NeRFVolRend",
+            "Type": "Runtime",
+            "LoadingPhase": "PostConfigInit",
+            "PlatformAllowList": [ "Win64", "Linux", "Mac" ]
+        }
+    ]
+}

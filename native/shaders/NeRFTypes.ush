@@ -1,0 +1,62 @@
+// NeRFTypes.ush — Shared HLSL types and constants.
+// Included by all NeRF shader files.  Mirrors N3TreeLoader.h and
+// VolumeRenderer.h in the CPU renderer.
+//
+// UE5 naming conventions:
+//   - Shader parameter structs use CBUFFER
+//   - GPU buffers use StructuredBuffer / RWStructuredBuffer
+
+#pragma once
+
+// ---------------------------------------------------------------------------
+// N3Tree GPU-side descriptor (uploaded once, read-only during rendering)
+// ---------------------------------------------------------------------------
+// All per-node data is in tree.data[]; indexing:
+//   sigma  = data[(node_idx * N3 + cell) * data_dim + (data_dim - 1)]
+//   SH_R_k = data[(node_idx * N3 + cell) * data_dim + k]
+//   SH_G_k = data[(node_idx * N3 + cell) * data_dim + basis_dim + k]
+//   SH_B_k = data[(node_idx * N3 + cell) * data_dim + basis_dim*2 + k]
+
+#define NERF_BASIS_DIM_MAX  25
+#define NERF_DATA_DIM_MAX   76    // 25*3 + 1
+
+// Per-dispatch constant buffer
+CBUFFER_START(NeRFTreeConstants)
+    float3  TreeOffset;       // world→unit: unit = offset + scale*world
+    float   _pad0;
+    float3  TreeScale;
+    float   _pad1;
+    int     N;                // branching factor (2)
+    int     N3;               // N^3
+    int     DataDim;          // e.g. 28 for SH9
+    int     BasisDim;         // e.g. 9
+    int     BasisFormat;      // 0=RGBA 1=SH 2=SG 3=ASG
+    float3  _pad2;
+CBUFFER_END
+
+CBUFFER_START(NeRFCameraConstants)
+    float   CamFx;
+    float   CamFy;
+    int     CamWidth;
+    int     CamHeight;
+    float4x3 CamTransform;   // C2W, row-major: rows=[right,up,back,origin]
+CBUFFER_END
+
+CBUFFER_START(NeRFRenderOptions)
+    float   StepSize;
+    float   SigmaThresh;
+    float   StopThresh;
+    float   Background;
+    float4  RenderBboxMin;   // xyz=min corner, w=unused
+    float4  RenderBboxMax;   // xyz=max corner, w=unused
+    int     BasisMin;
+    int     BasisMax;
+    float2  _pad3;
+CBUFFER_END
+
+// ---------------------------------------------------------------------------
+// GPU buffers (bound at dispatch time from UE5 side)
+// ---------------------------------------------------------------------------
+// StructuredBuffer<int>   TreeChild;   // [capacity * N^3]
+// StructuredBuffer<float> TreeData;    // [capacity * N^3 * DataDim]
+// RWTexture2D<float4>     OutTexture;  // rendered image

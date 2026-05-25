@@ -1,0 +1,93 @@
+# Unreal Engine
+Binaries/
+Intermediate/
+Saved/
+.vs/
+.vscode/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# macOS/Xcode
+.DS_Store
+.xcworkspace/
+xcuserdata/
+*.xcworkspace
+*.playground
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# Compiled binaries
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.app/
+
+# CMake
+build/
+cmake_install.cmake
+CMakeFiles/
+CMakeCache.txt
+
+# IDE
+.idea/
+*.swp
+*.swo
+*~
+.vimrc
+.DS_Store
+
+# Plugin/Package artifacts
+*.uplugin.zip
+*.zip
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+Plugins/**/DerivedDataCache/
+
+# Test/Example files
+*.ppm
+*.png
+*.tga
+*.tiff
+*.hdr
+
+# Third-party/temporary
+*.npz
+*.obj
+*.fbx
+*.gltf
+*.glb
+
+# Generated
+*.generated.h
+*.generated.cpp
+/Scripts/BuildGraph/*.log
+
+# IDE Specific
+*.code-workspace
+launch.json
+settings.json
+
+# OS files
+Thumbs.db
+.AppleDouble
+.LSOverride
+._*
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*~
+
+# User-specific editor settings
+.vscode/
+.idea/

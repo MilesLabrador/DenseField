@@ -1,0 +1,214 @@
+// NeRFVolumeRender.usf — UE5 Pixel Shader entry point.
+//
+// Compositing with the UE5 scene:
+//   Scene depth is read via a standalone Texture2D<float> SceneDepth binding.
+//   On Metal, reading hardware depth-format textures from HLSL requires care:
+//     - texture2d<float>.read()       → silently returns 0 (BROKEN on Metal)
+//     - texture2d<float>.SampleLevel() → works correctly on Metal
+//   We therefore use SampleLevel() with GlobalPointClampedSampler, the same
+//   technique used by DiaphragmDOF (DOFSetup.usf line 267).
+//   Texture UV: (texel + 0.5) * BufferSizeAndInvSize.zw
+//
+//   The output (SV_Target0) carries premultiplied RGBA.  A post-process
+//   material (NeRFComposite.uasset) reads OutTexture and blends it over the
+//   scene using the alpha channel:
+//     final = lerp(SceneColor, NeRF.rgb, NeRF.a)
+//
+// Porting checklist for UE5 5.x:
+//  1. Place this file and all *.ush in <Plugin>/Shaders/
+//  2. Build.cs: add "RenderCore", "Renderer", "RHI", "Projects"
+//  3. Declare FNeRFVolumeRenderPS with IMPLEMENT_GLOBAL_SHADER (NeRFShaders.h)
+//  4. Bind all resources listed below via FNeRFVolumeRenderPS::FParameters
+//  5. Dispatch via FPixelShaderUtils::AddFullscreenPass over CamWidth×CamHeight
+//  6. Create a Post Process Volume, assign M_NeRFComposite as Blendable
+
+#include "/Engine/Private/Common.ush"
+#include "NeRFTypes.ush"
+#include "NeRFSHEval.ush"
+#include "NeRFOctreeQuery.ush"
+
+// ---------------------------------------------------------------------------
+// Resource bindings
+// ---------------------------------------------------------------------------
+StructuredBuffer<int>   TreeChild;      // [capacity * N3]
+StructuredBuffer<float> TreeData;       // [capacity * N3 * DataDim]
+
+// Scene depth.  Declared as Texture2D (NOT Texture2D<float>) so the HLSL→MSL
+// cross-compiler emits a type that can sample a hardware depth-format texture
+// on Metal.  Texture2D<float> emits texture2d<float> which silently returns a
+// constant for depth textures.  Same pattern as DiaphragmDOF (DOFSetup.usf:22
+// + DiaphragmDOF.cpp:790).  Read via SampleLevel(GlobalPointClampedSampler).
+Texture2D SceneDepth;
+
+// ---------------------------------------------------------------------------
+// Depth conversion helpers
+// ---------------------------------------------------------------------------
+
+// UE5 stores scene depth as hardware depth in [0,1] (reversed-Z: 0=far, 1=near).
+// Convert to world-space distance along the ray (NeRF units).
+// `ray_dir_cam` is the un-normalised camera-space vector so that the cos(theta)
+// correction is applied correctly.
+float DeviceDepthToWorldT(float device_depth, float3 ray_dir_cam)
+{
+    // ConvertFromDeviceZ is defined in Common.ush using UE5's full 4-component
+    // InvDeviceZToWorldZTransform formula.  Returns linear view-space depth in cm.
+    float view_z_cm = ConvertFromDeviceZ(device_depth);
+
+    // Scale by 1/cos(theta) to get ray-t distance along the actual ray (cm).
+    float cos_theta = -ray_dir_cam.z / length(ray_dir_cam);
+    float world_dist_cm = view_z_cm / max(cos_theta, 1e-6);
+
+    // Convert cm → NeRF units.
+    return world_dist_cm / CmPerNeRFUnit;
+}
+
+// ---------------------------------------------------------------------------
+// Screen → world ray
+// ---------------------------------------------------------------------------
+void ScreenToWorldRay(int2 pixel,
+                      out float3 ray_dir,
+                      out float3 ray_origin,
+                      out float3 ray_dir_cam)   // camera-space, for depth decode
+{
+    ray_dir_cam = float3(
+         (pixel.x - 0.5 * CamWidth)  / CamFx,
+        -(pixel.y - 0.5 * CamHeight) / CamFy,
+        -1.0
+    );
+
+    float3 right  = CamTransform[0];
+    float3 up     = CamTransform[1];
+    float3 back   = CamTransform[2];
+    float3 origin = CamTransform[3];
+
+    ray_dir    = normalize(ray_dir_cam.x * right + ray_dir_cam.y * up + ray_dir_cam.z * back);
+    ray_origin = origin;
+}
+
+// ---------------------------------------------------------------------------
+// trace_ray — caps at t_max_scene so UE5 geometry occludes the NeRF
+// ---------------------------------------------------------------------------
+// Returns rgba in .xyzw and writes first-hit world distance (NeRF units) to OutFirstHitWorld.
+// OutFirstHitWorld == 1e9 if the ray never hit anything.
+float4 TraceRay(float3 dir_world, float3 cen_world, float t_max_scene, out float OutFirstHitWorld)
+{
+    OutFirstHitWorld = 1e9;
+
+    float3 dir_scaled  = dir_world * TreeScale;
+    float  delta_scale = 1.0 / length(dir_scaled);
+    float3 dir         = normalize(dir_scaled);
+
+    float3 cen    = TreeOffset + TreeScale * cen_world;
+    float3 invdir = 1.0 / (dir + 1e-9);
+
+    float tmin, tmax;
+    DDAWorld(cen, invdir, RenderBboxMin.xyz, RenderBboxMax.xyz, tmin, tmax);
+
+    // Clamp NeRF march to wherever UE5 scene geometry sits
+    tmax = min(tmax, t_max_scene / delta_scale);
+
+    if (tmax < 0.0 || tmin > tmax)
+        return float4(0.0, 0.0, 0.0, 0.0);  // fully transparent — show scene
+
+    float basis[NERF_BASIS_DIM_MAX];
+    EvalSHBasis(normalize(dir_world), BasisDim, basis);
+    [unroll] for (int k = 0;           k < BasisMin;   ++k) basis[k] = 0.0;
+    [unroll] for (int k = BasisMax + 1; k < BasisDim;  ++k) basis[k] = 0.0;
+
+    float  light_intensity = 1.0;
+    float3 color           = 0.0;
+    float  t               = tmin;
+
+    [loop]
+    while (t < tmax)
+    {
+        float3 pos     = cen + t * dir;
+        float  cube_sz;
+        float3 pos_frac = pos;
+        int    sub_ptr  = QueryOctree(TreeChild, pos_frac, N, N3, cube_sz);
+
+        float t_subcube = DDAUnit(pos_frac, invdir) / cube_sz;
+        float delta_t   = t_subcube + StepSize;
+
+        float sigma = TreeData[sub_ptr * DataDim + DataDim - 1];
+
+        if (sigma > SigmaThresh)
+        {
+            // First-hit world distance: convert internal t (along normalized
+            // scaled-space dir) → world NeRF units. delta_scale = 1/|TreeScale|
+            // (uniform tree scale assumed), so world_dist = t * delta_scale.
+            if (OutFirstHitWorld > 1e8)
+                OutFirstHitWorld = t * delta_scale;
+
+            float att    = exp(-delta_t * delta_scale * sigma);
+            float weight = light_intensity * (1.0 - att);
+
+            float3 sample_rgb;
+            if (BasisFormat == 1)
+                sample_rgb = EvalSHColor(TreeData, sub_ptr * DataDim, BasisDim, basis);
+            else
+                sample_rgb = float3(TreeData[sub_ptr * DataDim + 0],
+                                    TreeData[sub_ptr * DataDim + 1],
+                                    TreeData[sub_ptr * DataDim + 2]);
+
+            color           += sample_rgb * weight;
+            light_intensity *= att;
+
+            if (light_intensity < StopThresh)
+            {
+                float s = 1.0 / (1.0 - light_intensity);
+                return float4(color * s, 1.0);
+            }
+        }
+        t += delta_t;
+    }
+
+    float alpha = 1.0 - light_intensity;
+    return float4(color, alpha);   // no background — let the scene show through
+}
+
+// ---------------------------------------------------------------------------
+// Debug modes (set to 1 to enable, then recompile shaders):
+//   NERF_DEBUG_DEPTH   — outputs raw device_depth as greyscale (bright=near).
+//                        If the grey cube shows as dark/black here, it is NOT
+//                        writing depth (transparent material or wrong binding).
+//   NERF_DEBUG_TMAX    — outputs t_max_scene clamped to [0,10] NeRF units as
+//                        red channel. Black where depth=0 (sky), bright red
+//                        where geometry is close.
+// ---------------------------------------------------------------------------
+#define NERF_DEBUG_DEPTH  0
+#define NERF_DEBUG_TMAX   0
+
+// ---------------------------------------------------------------------------
+// Pixel shader entry
+// ---------------------------------------------------------------------------
+void MainPS(
+    float4 SvPos : SV_Position,
+    out float4 OutColor    : SV_Target0,
+    out float  OutDepthCm  : SV_Target1)
+{
+    int2 pixel = int2(SvPos.xy);
+
+    float3 ray_dir, ray_origin, ray_dir_cam;
+    ScreenToWorldRay(pixel, ray_dir, ray_origin, ray_dir_cam);
+
+    // No t_max clamping — depth occlusion is handled in M_NeRFComposite via
+    // SceneTexture:SceneDepth, comparing against OutDepthCm from this shader.
+    float first_hit_world = 1e9;
+    float4 rgba = TraceRay(ray_dir, ray_origin, 1e9, first_hit_world);
+
+    // Convert ray's NeRF-world first-hit distance to a world-space distance
+    // along the ray, then to cm. ray_dir is normalized in world (NeRF units),
+    // so first_hit_world is already the along-ray distance in NeRF units.
+    // Apply the cos(theta) inverse so the result is cam-space linear depth (cm),
+    // matching what SceneTexture:SceneDepth returns in the material.
+    float cos_theta = -ray_dir_cam.z / length(ray_dir_cam);
+    float along_ray_cm = first_hit_world * CmPerNeRFUnit;
+    float linear_depth_cm = (first_hit_world > 1e8)
+        ? 1e9
+        : along_ray_cm * cos_theta;
+
+    // Premultiplied alpha — the post-process material expects this format.
+    OutColor   = float4(rgba.rgb * rgba.a, rgba.a);
+    OutDepthCm = linear_depth_cm;
+}
